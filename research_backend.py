@@ -11,12 +11,31 @@ LOCAL_KEY=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'DoraStudy'/'res
 def config():
     return st.secrets['study']
 
+from contextlib import contextmanager
+
+@contextmanager
+def trust_bundle():
+    import certifi, tempfile, ssl
+    extra=ROOT/'supabase_ca.pem'
+    if not extra.exists():
+        yield certifi.where()
+        return
+    pem=extra.read_text(encoding='utf-8-sig').strip()
+    if 'PRIVATE KEY' in pem or not pem.startswith('-----BEGIN CERTIFICATE-----'):
+        raise ValueError('Invalid CA certificate')
+    ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/'roots.pem'
+        path.write_bytes(Path(certifi.where()).read_bytes()+b'\n'+pem.encode('ascii')+b'\n')
+        yield str(path)
+
 def db():
     import psycopg
     c=config()
-    return psycopg.connect(host=c['host'],dbname='postgres',user='dora_app.'+c['project_ref'],
-        port=5432,password=c['db_password'],sslmode='verify-full',sslrootcert='system',
-        connect_timeout=10,prepare_threshold=None)
+    with trust_bundle() as roots:
+        return psycopg.connect(host=c['host'].strip(),dbname='postgres',user='dora_app.'+c['project_ref'],
+            port=5432,password=c['db_password'],sslmode='verify-full',sslrootcert=roots,
+            connect_timeout=10,prepare_threshold=None)
 
 def invite():
     s=st.session_state
@@ -104,7 +123,7 @@ def records():
 
 def admin():
     st.title('Researcher admin')
-    st.caption('Supabase • Hosted study' if CLOUD else 'SQLite • This laptop only')
+    st.caption('Supabase â€¢ Hosted study' if CLOUD else 'SQLite â€¢ This laptop only')
     s=st.session_state
     if not allowed():
         logout()
@@ -138,6 +157,8 @@ def admin():
         elif isinstance(exc,ImportError): reason='Database driver unavailable. Check requirements.txt'
         elif 'password authentication' in msg or state=='28P01': reason='Database password rejected for dora_app'
         elif 'tenant or user' in msg: reason='Pooler host, project reference or role mismatch'
+        elif 'does not match' in msg or 'hostname mismatch' in msg: reason='TLS hostname mismatch. Verify the exact Session pooler host'
+        elif 'expired' in msg: reason='Certificate or authorization expired'
         elif 'certificate' in msg or 'sslrootcert' in msg: reason='TLS certificate verification failed'
         elif 'translate host' in msg or 'resolve host' in msg or 'name resolution' in msg: reason='Pooler hostname lookup failed'
         elif 'timeout' in msg or 'timed out' in msg: reason='Database connection timed out'
@@ -151,7 +172,7 @@ def admin():
     complete=rated.dropna(subset=FIELDS)
     for col,label,n in zip(st.columns(4),['Participants','Sessions','Rated','Rated + complete'],[df.participant_id.nunique(),len(df),len(rated),len(complete)]):
         col.metric(label,n)
-    st.caption('Unrated sessions: '+str(len(df)-len(rated))+' · Rated sessions missing features: '+str(len(rated)-len(complete)))
+    st.caption('Unrated sessions: '+str(len(df)-len(rated))+' Â· Rated sessions missing features: '+str(len(rated)-len(complete)))
     def counts(x):return x.self_reported_fatigue.value_counts().reindex(LEVELS,fill_value=0)
     coverage=pd.DataFrame({'Rated sessions':counts(rated),'Complete sessions':counts(complete),'People':rated.groupby('self_reported_fatigue').participant_id.nunique().reindex(LEVELS,fill_value=0)})
     st.subheader('Self-reported fatigue')
