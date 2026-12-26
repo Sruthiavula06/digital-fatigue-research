@@ -129,8 +129,23 @@ def admin():
     st.caption('Access is checked on each action for up to 15 minutes. Sign out and close the tab when finished.')
     st.button('Refresh data')
     try:df=records()
-    except Exception:
-        st.error('Unable to load study data. Verify access and database configuration.')
+    except Exception as exc:
+        msg=str(exc).lower()
+        state=getattr(exc,'sqlstate',None)
+        reason='Database connection or query failed'
+        if isinstance(exc,PermissionError): reason='Researcher session verification failed. Sign out and back in'
+        elif isinstance(exc,KeyError): reason='Required study setting missing'
+        elif isinstance(exc,ImportError): reason='Database driver unavailable. Check requirements.txt'
+        elif 'password authentication' in msg or state=='28P01': reason='Database password rejected for dora_app'
+        elif 'tenant or user' in msg: reason='Pooler host, project reference or role mismatch'
+        elif 'certificate' in msg or 'sslrootcert' in msg: reason='TLS certificate verification failed'
+        elif 'translate host' in msg or 'resolve host' in msg or 'name resolution' in msg: reason='Pooler hostname lookup failed'
+        elif 'timeout' in msg or 'timed out' in msg: reason='Database connection timed out'
+        elif state=='42501': reason='Database permissions denied'
+        elif state in ('42P01','3F000'): reason='Study table or schema missing'
+        elif 'too many' in msg or 'maxclients' in msg: reason='Database connection limit reached'
+        st.error('Unable to load study data. '+reason+'.')
+        st.caption('Diagnostic: '+type(exc).__name__+' / '+str(state or 'no SQL state'))
         return
     rated=df[df.self_reported_fatigue.isin(LEVELS)]
     complete=rated.dropna(subset=FIELDS)
