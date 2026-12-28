@@ -3,7 +3,7 @@ import hashlib, sqlite3, json, statistics, math, uuid
 from datetime import datetime
 import streamlit as st
 import pandas as pd
-from social_checkin import assess
+
 
 base=Path(__file__).parent
 DB=base/'automatic_sessions.sqlite3'
@@ -19,7 +19,7 @@ html="""<div id="lab">
 <button id="prompt">Get message</button>
 <textarea id="reply" disabled placeholder="Write your reply" maxlength="1000"></textarea>
 <button id="respond">Send reply</button></section></div>
-<button class="main" id="finish">Finish and rate</button><button id="cancel">Discard</button></div>"""
+<button class="main" id="finish">Finish and save</button><button id="cancel">Discard</button></div>"""
 css="""
 #lab{font:15px/1.4 system-ui;color:#163348;background:#eef5f4;padding:16px;border-radius:18px}
 #status{font-weight:650;margin-bottom:10px}
@@ -39,7 +39,7 @@ progress{width:100%;accent-color:#09645d}#coverage{margin:8px 0}button{min-heigh
 def component():
     return st.components.v2.component('dora_activity',html=html,css=css,js=(base/'activity.js').read_text(encoding='utf8'))
 
-from session_store import profile,identifier,LEVELS
+from session_store import profile,identifier
 from research_backend import CLOUD
 if CLOUD:
     from research_backend import profile
@@ -47,30 +47,17 @@ def render():
     s=st.session_state
     if not CLOUD:st.title('Digital fatigue study')
     st.caption('Practice feed • This page only • '+('Central study database' if CLOUD else 'Local session summaries'))
-    if s.get('rating_pending'):
-        stamp,values,counts=s.rating_pending
-        st.subheader('How mentally fatigued do you feel right now?')
-        st.caption('Choose your own rating after this session. There is no correct answer. The app has not selected a level for you.')
-        st.text('Session ended · '+stamp)
-        missing=[n for n,v in zip(names,values) if v is None]
-        if missing: st.caption('Unavailable measurements will remain blank: '+', '.join(missing))
-        rating=st.radio('Your current fatigue',LEVELS,index=None,horizontal=True,key='rating_'+s.session_token)
-        st.caption('Low = little or no mental fatigue · Medium = noticeable mental fatigue · High = strong mental fatigue. This is an experimental single question.')
-        save=st.button('Save my rating',type='primary',disabled=rating is None)
-        skip=st.button('Skip rating and save measurements only')
-        confirm=st.checkbox('I want to discard this session without saving',key='discard_'+s.session_token)
-        discard=st.button('Discard entire session',disabled=not confirm)
-        if save or skip or discard:
-            if not discard:
-                profile(s.active_code,(s.session_token,stamp,values,rating if save else None,s.session_nick,counts))
-                s.save_notice="Rating and measurements saved." if save else "Measurements saved without a rating."
-                s.saved_code=s.active_code
-            s.active_code=''
-            s.rating_pending=None
-            s.session_nick=''
-            st.rerun()
-        st.caption('Choose an option before refreshing. Unsaved data disappears if you close this tab.')
-        return
+    if s.get('pending_save'):
+        stamp,values,counts=s.pending_save
+        st.info('Saving activity. If saving fails, keep this tab open and retry.')
+        st.button('Retry save',key='retry_'+s.session_token)
+        profile(s.active_code,(s.session_token,stamp,values,None,s.session_nick,counts))
+        s.pending_save=None
+        s.active_code=''
+        s.saved_code=''
+        s.session_nick=''
+        s.save_notice='Activity saved. Thank you for participating.'
+        st.rerun()
     if s.get('active_code'):
         st.info('Aim for five active minutes. Use the practice feed naturally. You may finish early or discard. The checklist shows available measurements. You do not need all seven.')
         st.caption('Two original posts give a post interval. Get message starts a timed reply. Hourly rates appear after five active minutes. Zero emojis or interactions are valid.')
@@ -89,7 +76,7 @@ def render():
                     return
                 for j,n in [(4,counts[4]),(6,counts[3]+counts[5]+counts[6])]:
                     values[j]=60*n/values[5] if values[5]>=5 else None
-                s.rating_pending=(datetime.now().astimezone().isoformat(timespec='seconds'),values,counts)
+                s.pending_save=(datetime.now().astimezone().isoformat(timespec='seconds'),values,counts)
                 st.rerun()
             else: s.saved_code=''
             s.active_code=''
@@ -99,7 +86,7 @@ def render():
             st.rerun()
         return
     if s.get('save_notice'):st.success(s.pop('save_notice'))
-    st.write('Allow about five active minutes. Only this simulated feed is measured. No text is saved. You can skip the fatigue question.')
+    st.write('Allow about five active minutes. Only this simulated feed is measured. No text is saved. Finish and save submits your activity. The researcher can use all seven measurements to estimate fatigue.')
     st.write('Use the same private participant code each visit. No account or browser extension needed.')
     if st.button('Generate a new participant code'):
         s.saved_code=''
@@ -110,7 +97,7 @@ def render():
     with st.form('begin',clear_on_submit=True):
         code=st.text_input('Private participant code' if CLOUD else 'Participant code (at least 6 characters)',type='password',max_chars=80).strip()
         nick='' if CLOUD else st.text_input('Optional nickname for a new participant',max_chars=32,help='Use a pseudonym. Returning participants only need their code.')
-        consent=st.checkbox('I consent to collection of seven activity summaries and counts of typing and scroll pairs, posts, replies, emojis, likes and comments, timestamps, a pseudonymous ID and my optional rating in the central research database for analysis and pooled export. I can discard the session.' if CLOUD else 'I agree to measure activity inside this practice feed and save the seven summary values and event counts, time, optional nickname and any rating I submit locally for research and pooled export (nickname excluded from export).')
+        consent=st.checkbox('I consent to collection of seven activity summaries and counts of typing and scroll pairs, posts, replies, emojis, likes and comments, timestamps, a pseudonymous ID in the central research database for experimental fatigue estimation and pooled export. I can discard the session.' if CLOUD else 'I agree to measure activity inside this practice feed and save the seven summary values and event counts, time and optional nickname locally for experimental fatigue estimation and pooled export (nickname excluded from export).')
         start=st.form_submit_button('Start session',type='primary')
         show=st.form_submit_button('View saved sessions')
     if start or show:
@@ -126,34 +113,16 @@ def render():
             st.rerun()
         else:s.saved_code=code
     with st.expander('Measurement and privacy'):
-        st.write('Only activity inside the practice feed is measured. Message text is not saved. Anyone with your private code can view or delete your study history. Save the code securely. Deletion cannot recall prior exports.' if CLOUD else 'Only this simulated feed is measured. Drafts and posts remain in the browser and disappear on exit. No message content or individual key records are saved. The local database stores a hashed code, optional nickname, time, summaries and optional fatigue rating. Anyone with your code can view this history. Use an unrelated private code. This is a single-laptop demo.')
+        st.write('Only activity inside the practice feed is measured. Message text is not saved. Anyone with your private code can view or delete your study history. Save the code securely. Deletion cannot recall prior exports.' if CLOUD else 'Only this simulated feed is measured. Drafts and posts remain in the browser and disappear on exit. No message content or individual key records are saved. The local database stores a hashed code, optional nickname, time and summaries. Anyone with your code can view this history. Use an unrelated private code. This is a single-laptop demo.')
         st.write('Typing uses successive text input events under two seconds apart. Scroll speed uses consecutive feed scroll events under 250 ms apart. Post gap needs two original posts. Reply time runs from the simulated prompt until submission. Emoji counts include inserted symbols even if later deleted. Actions include likes, comments and replies. Time pauses in hidden tabs and after 60 seconds idle. New sessions under five active minutes omit hourly rates and are excluded from experimental comparisons.')
-        st.write('Baseline = median of earlier sessions for each available signal. At least three prior readings per signal and four comparable signals are required. A 25% change in the directions listed in Social check-in counts as a flag. Medium starts at 2/7 flagged and High at 4/7. These are unvalidated demo rules.')
+        st.write('Researchers compare complete sessions of at least five active minutes with at least three earlier complete sessions. The estimate is experimental.')
     if not s.get('saved_code'):return
     token=s.saved_code
     nickname,history=profile(token)
     if not history:st.info('No saved sessions for this code.');return
-    stamp,latest,rating=history[-1]
-    st.subheader('Latest session')
     pid='P-'+identifier(token)[:16]
-    st.text((nickname+' · ' if nickname else '')+pid+'   |   '+stamp)
-    st.metric('Self-reported fatigue',rating or 'Not rated')
-    st.caption('Your own report is the study label. The rule-based comparison below is separate.')
-    usual=[]
-    for i in range(7):
-        past=[v[i] for _,v,_ in history[:-1] if (v[5] or 0)>=5 and v[i] is not None]
-        usual.append(statistics.median(past) if len(past)>=3 else None)
-    pairs=[(u,v) if u and v is not None else (None,None) for u,v in zip(usual,latest)]
-    level=assess(pairs) if (latest[5] or 0)>=5 else None
-    if level:
-        label,reasons,_=level
-        st.subheader('Experimental fatigue level · '+label)
-        st.caption('Rule-based comparison only. The Dora model was not trained on these seven signals. Changes do not establish fatigue or its cause.')
-        for reason in reasons or ['No directional threshold was crossed.']:st.write('• '+reason.replace('likes, comments, shares and replies','likes, comments and replies'))
-    elif (latest[5] or 0)<5:st.info('Short session. No experimental estimate.')
-    else:st.info('Learning your baseline. Aim for five active minutes each time. Complete at least four sessions with comparable activities. Missing or zero baselines cannot be compared.')
-    st.dataframe(pd.DataFrame({'Measurement':names,'Latest':latest,'Earlier median':usual}),hide_index=True)
-    df=pd.DataFrame([[pid,t]+v+[r] for t,v,r in history],columns=['Participant ID','Session end']+names+['Self-reported fatigue'])
+    st.text((nickname+' · ' if nickname else '')+pid)
+    df=pd.DataFrame([[pid,t]+v for t,v,_ in history],columns=['Participant ID','Session end']+names)
     st.write(f'{len(history)} saved session(s)')
     st.dataframe(df,hide_index=True)
     st.download_button('Download summaries',df.to_csv(index=False),'activity.csv')

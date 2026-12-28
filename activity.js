@@ -82,7 +82,7 @@ export default function(component) {
  let timer=setInterval(draw,1000);draw();
  function stop(save){
  if(done)return;let values=draw();done=true;clearInterval(timer);document.removeEventListener('visibilitychange',visibility);
- $('#lab').textContent=save?'Opening self-rating…':'Discarding…';
+ $('#lab').textContent=save?'Saving activity…':'Discarding…';
  setTriggerValue('finished',{save,values:save?values:[],counts:[typing.length,scrollPairs,posts,replies.length,emojis,likes,comments]})
  }
  $('#finish').onclick=()=>{

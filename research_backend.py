@@ -66,7 +66,7 @@ def invite():
         st.stop()
     if st.button('Leave study and clear this screen'):
         for k in list(s.keys()):
-            if k in ('admitted','new_code','saved_code','active_code','session_nick','session_token','rating_pending','save_notice'): del s[k]
+            if k in ('admitted','new_code','saved_code','active_code','session_nick','session_token','rating_pending','pending_save','save_notice'): del s[k]
         st.rerun()
 
 def profile(code,event=None,delete=False):
@@ -123,46 +123,64 @@ def records():
     return pd.DataFrame([['P-'+u[:16],str(t),*v,r,*unpack_counts(a)] for u,t,v,r,a in rows],
         columns=['participant_id','session_end',*FIELDS,'self_reported_fatigue',*COUNTS])
 
-def participant_view(df):
-    from social_checkin import assess
+SIGNALS=['Typing gap (ms)','Scrolling speed (px/s)','Posting interval (min)','Reply latency (s)','Emojis per hour','Active time (min)','Interactions per hour']
+DIRECTIONS=[1,-1,1,1,-1,1,-1]
+
+def estimates(df):
+    # records() returns chronological rows. Shift excludes the selected session.
+    out=df.copy()
+    values=df[FIELDS].astype(float)
+    valid=values.notna().all(axis=1) & values.active_minutes.ge(5)
+    out['eligible']=valid
+    out['prior_complete']=valid.groupby(df.participant_id).cumsum().astype(int)-valid.astype(int)
+    base=values.where(valid,axis=0)
+    if len(df):
+        base=base.groupby(df.participant_id).transform(lambda x:x.shift().expanding(min_periods=3).median())
+    # A zero median has no percentage change. A decrease from zero is impossible.
+    delta=(values-base).div(base.where(base.gt(0)))*100
+    flags=delta.mul(DIRECTIONS,axis=1).ge(25-1e-9)
+    ready=valid & base.notna().all(axis=1)
+    # A rise from zero has no defined relative threshold.
+    ready &= ~((base.eq(0) & values.gt(0)).loc[:,[f for f,d in zip(FIELDS,DIRECTIONS) if d>0]].any(axis=1))
+    hits=flags.sum(axis=1)
+    out['flag_count']=hits.where(ready).astype('Int64')
+    out['experimental_level']=pd.Series(None,index=df.index,dtype=object)
+    for mask,label in [(hits.lt(2),'Low'),(hits.between(2,3),'Medium'),(hits.ge(4),'High')]:
+        out.loc[ready & mask,'experimental_level']=label
+    return out,base,delta,flags
+
+def participant_view(df,base,delta,flags):
     st.subheader('Digital fatigue by participant')
     if df.empty:
-        st.info('The participant selector appears after the first saved session.')
+        st.info('No saved sessions yet.')
         return
     pid=st.selectbox('Select participant ID',sorted(df.participant_id.unique()),index=None)
     if not pid:return
-    person=df.loc[df.participant_id==pid].reset_index(drop=True)
-    labels=person.self_reported_fatigue.dropna()
-    st.caption(f'{len(labels)} rated out of {len(person)} sessions · Short sessions included in self-reports. Skipped ratings excluded from percentages.')
+    person=df.loc[df.participant_id==pid]
+    i=st.selectbox('Session end · latest first',person.index[::-1].tolist(),
+        format_func=lambda j:f'{df.at[j,"session_end"]} · session {person.index.get_loc(j)+1}',key='session_'+pid+'_'+str(len(person)))
+    row=df.loc[i]
+    st.caption(f'{pid} · {row.session_end} · {row.signals_available}/7 measurements · {row.prior_complete} earlier qualifying sessions')
+    if pd.notna(row.experimental_level):
+        st.metric('Estimated digital fatigue',row.experimental_level)
+        st.write(f'{row.flag_count} of 7 signals crossed the 25% threshold.')
+        for name,hit,change in zip(SIGNALS,flags.loc[i],delta.loc[i]):
+            if hit:st.write(f'• {name} changed by {change:+.1f}% from the earlier median.')
+    else:
+        st.info('Estimate unavailable for this session.')
+        if not row.five_min_target:st.write('Requires five active minutes.')
+        missing=[n for n,f in zip(SIGNALS,FIELDS) if pd.isna(row[f])]
+        if missing:st.write('Missing measurements — '+', '.join(missing))
+        if row.prior_complete<3:st.write(f'Baseline progress · {row.prior_complete}/3 earlier complete sessions of five active minutes or more.')
+        elif row.eligible:st.write('An increase from a zero median has no defined percentage change.')
+    st.dataframe(pd.DataFrame({'Signal':SIGNALS,'Selected session':row[FIELDS].to_numpy(dtype=float),'Earlier median':base.loc[i].values,'Change (%)':delta.loc[i].round(1).values}),hide_index=True)
+    st.caption('Experimental rule only. Longer typing gaps, posting intervals, replies and sessions or lower scrolling speed, emoji use and interaction frequency count as flags at 25% change. Low 0–1 · Medium 2–3 · High 4–7. A zero median has no percentage change. These differences do not establish fatigue or its causes.')
+    labels=person.experimental_level.dropna()
+    st.write(f'History · {len(labels)} estimated sessions out of {len(person)} saved')
     if len(labels):
         for col,label in zip(st.columns(3),LEVELS):
-            n=int((labels==label).sum())
-            col.metric(label+' fatigue rate',f'{n/len(labels):.1%}')
-            col.caption(f'{n} of {len(labels)} rated sessions')
-    else:st.info('No self-ratings yet. Percentages are unavailable.')
-    i=st.selectbox('Session end · latest first',list(reversed(person.index.tolist())),
-        format_func=lambda j:f'{person.session_end.iloc[j]} · session {j+1}',key='session_'+pid+'_'+str(len(person)))
-    row=person.iloc[i]
-    st.metric('Self-reported digital fatigue','Not rated' if pd.isna(row.self_reported_fatigue) else row.self_reported_fatigue)
-    history=person.iloc[:i]
-    history=history.loc[history.active_minutes.ge(5)]
-    pairs=[]
-    for field in FIELDS:
-        prior=history[field].dropna()
-        base=prior.median() if len(prior)>=3 else None
-        now=row[field]
-        pairs.append((base,now) if base and pd.notna(now) else (None,None))
-    result=assess(pairs) if row['five_min_target'] else None
-    if result:
-        label,reasons,details=result
-        st.metric('Experimental behavioral level',label)
-        st.write(f'{len(reasons)} of {len(details)} comparable measurements crossed a directional 25% threshold.')
-        for reason in reasons:st.write('• '+reason.replace('likes, comments, shares and replies','likes, comments and replies'))
-        st.dataframe(pd.DataFrame(details),hide_index=True)
-    elif not row['five_min_target']:st.info('Under five active minutes or duration missing. No experimental level.')
-    else:st.info('Insufficient baseline. Four comparable signals each need three earlier readings from sessions of at least five active minutes and a positive median.')
-    st.caption('Behavioral differences cannot explain why someone feels fatigued. The experimental rule is unvalidated. Percentages above describe the entire recorded history.')
-    st.dataframe(person.iloc[::-1],hide_index=True)
+            col.metric(label+' share',f'{(labels==label).mean():.1%}')
+    st.dataframe(person.iloc[::-1].drop(columns='self_reported_fatigue'),hide_index=True)
 
 def admin():
     st.title('Researcher admin')
@@ -214,22 +232,14 @@ def admin():
         return
     df['five_min_target']=df.active_minutes.ge(5)
     df['signals_available']=df[FIELDS].notna().sum(axis=1)
-    rated=df[df.self_reported_fatigue.isin(LEVELS)]
-    complete=rated.dropna(subset=FIELDS)
-    for col,label,n in zip(st.columns(4),['Participants','Sessions','Rated','Rated + complete'],[df.participant_id.nunique(),len(df),len(rated),len(complete)]):
+    df,base,delta,flags=estimates(df)
+    scored=df.dropna(subset=['experimental_level'])
+    for col,label,n in zip(st.columns(4),['Participants','Sessions','Complete ≥5 min','Estimated'],[df.participant_id.nunique(),len(df),int(df.eligible.sum()),len(scored)]):
         col.metric(label,n)
-    st.caption('Unrated sessions: '+str(len(df)-len(rated))+' Â· Rated sessions missing features: '+str(len(rated)-len(complete)))
-    st.caption(f'{int(df.five_min_target.sum())} sessions reached five active minutes. Blank event counts indicate unavailable data.')
-    participant_view(df)
-    def counts(x):return x.self_reported_fatigue.value_counts().reindex(LEVELS,fill_value=0)
-    coverage=pd.DataFrame({'Rated sessions':counts(rated),'Complete sessions':counts(complete),'People':rated.groupby('self_reported_fatigue').participant_id.nunique().reindex(LEVELS,fill_value=0)})
-    st.subheader('Self-reported fatigue')
-    st.bar_chart(coverage['Rated sessions'],color='#10796c')
-    st.dataframe(coverage)
-    quality=rated[FIELDS].isna().sum().rename('Missing in rated sessions').to_frame()
+    participant_view(df,base,delta,flags)
     st.subheader('Measurement coverage')
+    quality=df[FIELDS].isna().sum().rename('Missing in saved sessions').to_frame()
     st.dataframe(quality)
-    st.caption('Only self-rated rows are exported for training. No participant access codes or names. Keep exports private.')
-    for label,table in [('pilot_5min',complete.loc[complete.five_min_target]),('rated_sessions',rated),('complete_sessions',complete),('coverage',coverage.reset_index()),('missing_features',quality.reset_index())]:
+    st.caption('Estimates are experimental. Keep exports private. Historical self-reports remain in a separate column. Never use estimated levels as independent training labels.')
+    for label,table in [('all_sessions',df),('estimated_sessions',scored),('missing_features',quality.reset_index())]:
         st.download_button('Download '+label.replace('_',' '),table.to_csv(index=False).encode('utf-8-sig'),label+'.csv','text/csv')
-
