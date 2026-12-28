@@ -5,7 +5,7 @@ export default function(component) {
  $('#lab').dataset.ready='yes';
  const clock=()=>performance.now();
  let last=clock(),start=last,active=0,keyAt=null,prev=null,postAt=null,promptAt=null,
- dist=0,moving=0,scrollAt=null,pos=0,emojis=0,actions=0,posts=0,done=false;
+ scrollPairs=0,likes=0,comments=0,dist=0,moving=0,scrollAt=null,pos=0,emojis=0,actions=0,posts=0,done=false;
  const typing=[],posting=[],replies=[];
  const mean=a=>a.length?a.reduce((a,b)=>a+b,0)/a.length:null;
  function account(){
@@ -22,7 +22,7 @@ export default function(component) {
    const tag=document.createElement('b'),body=document.createElement('p');
    tag.textContent=name;body.textContent=text;el.append(tag,body);
    const like=document.createElement('button');like.textContent='♡ Like';
-   like.onclick=()=>{touch();actions++;like.textContent='♥ Liked';like.disabled=true;draw()};
+   like.onclick=()=>{touch();actions++;likes++;like.textContent='♥ Liked';like.disabled=true;draw()};
    const comment=document.createElement('button');comment.textContent='Comment';
    comment.onclick=()=>{touch();$('#target').textContent='Comment on '+name;target=el;$('#compose').focus()};
    el.append(like,comment);
@@ -36,7 +36,7 @@ export default function(component) {
  ['Dev · Outdoors','Planning a weekend walk. Which route would you take?'],
  ['Tara · Food','What is your favourite quick lunch between classes?']].forEach(x=>card(...x));
  feed.onscroll=()=>{touch();let now=clock(),dt=now-scrollAt;
- if(scrollAt!==null&&dt>0&&dt<250){dist+=Math.abs(feed.scrollTop-pos);moving+=dt}
+ if(scrollAt!==null&&dt>0&&dt<250){scrollPairs++;dist+=Math.abs(feed.scrollTop-pos);moving+=dt}
  pos=feed.scrollTop;scrollAt=now;draw()};
  const compose=$('#compose'),reply=$('#reply');
  let current=compose;
@@ -46,7 +46,7 @@ export default function(component) {
     if(e.inputType==='insertText'&&!e.isComposing){
       if(keyAt!==null&&now-keyAt<2000)typing.push(now-keyAt);keyAt=now
     }else keyAt=null;
-    if(e.inputType.startsWith('insert')) emojis+=(e.data||'').match(/\p{Extended_Pictographic}/gu)?.length||0;
+    if((e.inputType||'').startsWith('insert')) emojis+=(e.data||'').match(/\p{Extended_Pictographic}/gu)?.length||0;
     draw()
    }
  }
@@ -58,7 +58,7 @@ export default function(component) {
  function reset(){target=null;$('#target').textContent='New post';compose.value='';keyAt=null}
  $('#new').onclick=reset;
  $('#publish').onclick=()=>{touch();let txt=compose.value.trim();if(!txt)return;
- if(target){let c=document.createElement('p');c.textContent='You · '+txt;target.append(c);actions++}
+ if(target){let c=document.createElement('p');c.textContent='You · '+txt;target.append(c);comments++;actions++}
  else {let now=clock();if(postAt!==null)posting.push((now-postAt)/60000);postAt=now;posts++;card('You',txt,true)}
  reset();draw()};
  let i=0;
@@ -69,10 +69,13 @@ export default function(component) {
  function draw(){
  account();
  $('#status').textContent=Math.floor(active/1000)+' active seconds · '+posts+' posts · '+actions+' interactions · '+emojis+' emojis';
- const values=[mean(typing),moving?1000*dist/moving:null,mean(posting),mean(replies),active?emojis*3600000/active:0,active/60000,active?actions*3600000/active:0];
+ const values=[mean(typing),moving?1000*dist/moving:null,mean(posting),mean(replies),active>=300000?emojis*3600000/active:null,active/60000,active>=300000?actions*3600000/active:null];
+ const count=values.filter(v=>v!==null).length;
+ $('#progress').value=Math.min(active/1000,300);
+ $('#coverage').textContent=count+'/7 available · '+(active<300000?Math.ceil((300000-active)/1000)+' active seconds until hourly rates are available':'Five-minute target reached');
  $('#stats').replaceChildren();
  ['Key gap · ms','Scroll · px/s','Post gap · min','Reply · sec','Emoji / h','Active · min','Actions / h'].forEach((label,i)=>{
-  let cell=document.createElement('div');cell.textContent=label;let n=document.createElement('strong');n.textContent=values[i]===null?'—':values[i].toFixed(2);cell.append(n);$('#stats').append(cell)
+  let cell=document.createElement('div');cell.textContent=(values[i]===null?"○ ":"✓ ")+label;let n=document.createElement('strong');n.textContent=values[i]===null?'—':values[i].toFixed(2);cell.append(n);$('#stats').append(cell)
  });
  return values
  }
@@ -80,9 +83,14 @@ export default function(component) {
  function stop(save){
  if(done)return;let values=draw();done=true;clearInterval(timer);document.removeEventListener('visibilitychange',visibility);
  $('#lab').textContent=save?'Opening self-rating…':'Discarding…';
- setTriggerValue('finished',{save,values:save?values:[]})
+ setTriggerValue('finished',{save,values:save?values:[],counts:[typing.length,scrollPairs,posts,replies.length,emojis,likes,comments]})
  }
- $('#finish').onclick=()=>stop(true);$('#cancel').onclick=()=>stop(false);
+ $('#finish').onclick=()=>{
+ draw();
+ if(active<300000 && !window.confirm('Finish early? This short session will be flagged and hourly rates left blank.'))return;
+ stop(true)
+ };
+ $('#cancel').onclick=()=>{if(window.confirm('Discard all activity from this session?'))stop(false)};
  return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',visibility)};
 }
 

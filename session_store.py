@@ -4,6 +4,10 @@ from datetime import datetime
 from contextlib import closing
 DB=Path(__file__).with_name('automatic_sessions.sqlite3')
 FIELDS=['typing_gap_ms','scroll_px_s','post_gap_min','reply_s','emoji_per_hour','active_minutes','actions_per_hour']
+COUNTS=['typing_pairs','scroll_pairs','posts','replies','emojis','likes','comments']
+def unpack_counts(raw):
+    if isinstance(raw,str):raw=json.loads(raw)
+    return raw if raw is not None else [None]*len(COUNTS)
 LEVELS=('Low','Medium','High')
 def identifier(code):
     return hashlib.sha256(code.encode()).hexdigest()
@@ -14,6 +18,8 @@ def connect():
     CREATE TABLE IF NOT EXISTS labels(session TEXT PRIMARY KEY, rating TEXT CHECK(rating IN ('Low','Medium','High')), answered TEXT);
     CREATE TABLE IF NOT EXISTS aliases(uid TEXT PRIMARY KEY, nickname TEXT);
     """)
+    if 'event_counts' not in [x[1] for x in c.execute('PRAGMA table_info(sessions)')]:
+        c.execute('ALTER TABLE sessions ADD COLUMN event_counts TEXT')
     return c
 def profile(code,event=None,delete=False):
     uid=identifier(code)
@@ -23,10 +29,10 @@ def profile(code,event=None,delete=False):
             c.execute('DELETE FROM sessions WHERE uid=?',(uid,))
             c.execute('DELETE FROM aliases WHERE uid=?',(uid,))
         if event:
-            sid,stamp,values,rating,nick=event
+            sid,stamp,values,rating,nick,*extra=event
             if rating is not None and rating not in LEVELS: raise ValueError('Invalid label')
             if len(values)!=7: raise ValueError('Expected seven measurements')
-            if c.execute('INSERT OR IGNORE INTO sessions VALUES (?,?,?,?)',(sid,uid,stamp,json.dumps(values,allow_nan=False))).rowcount:
+            if c.execute('INSERT OR IGNORE INTO sessions (id,uid,stamp,metrics,event_counts) VALUES (?,?,?,?,?)',(sid,uid,stamp,json.dumps(values,allow_nan=False),json.dumps(extra[0]) if extra else None)).rowcount:
                 if rating:
                     c.execute('INSERT INTO labels VALUES (?,?,?)',(sid,rating,datetime.now().astimezone().isoformat(timespec='seconds')))
                 if nick:
@@ -38,16 +44,16 @@ def export():
     dest=DB.parent/'Research_Exports'/datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     dest.mkdir(parents=True)
     with closing(connect()) as c:
-        rows=c.execute('SELECT uid,stamp,metrics,rating FROM sessions s JOIN labels l ON l.session=s.id ORDER BY uid,stamp,s.rowid').fetchall()
+        rows=c.execute('SELECT uid,stamp,metrics,rating,event_counts FROM sessions s JOIN labels l ON l.session=s.id ORDER BY uid,stamp,s.rowid').fetchall()
     data=[]
-    for uid,t,v,r in rows:
+    for uid,t,v,r,raw in rows:
         values=json.loads(v)
-        data.append(['P-'+uid[:16],t,*values,r])
-    complete=[row for row in data if None not in row]
+        data.append(['P-'+uid[:16],t,*values,*unpack_counts(raw),r])
+    complete=[row for row in data if None not in row[2:9]]
     for name,items in [('rated_sessions',data),('complete_sessions',complete)]:
         with (dest/(name+'.csv')).open('w',newline='',encoding='utf-8-sig') as f:
             w=csv.writer(f)
-            w.writerow(['participant_id','session_end',*FIELDS,'self_reported_fatigue'])
+            w.writerow(['participant_id','session_end',*FIELDS,*COUNTS,'self_reported_fatigue'])
             w.writerows(items)
     with (dest/'coverage.csv').open('w',newline='',encoding='utf-8-sig') as f:
         w=csv.writer(f)
