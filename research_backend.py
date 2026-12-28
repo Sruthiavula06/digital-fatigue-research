@@ -48,13 +48,16 @@ def invite():
     except Exception:
         st.error('Study setup is incomplete. Contact the researcher.')
         st.stop()
-    st.title('Digital fatigue study')
-    st.caption(' · '.join(filter(None,[c.get('researcher_name',''),c.get('institution',''),'Simulated social feed'])))
-    st.write(text)
+    tag=hashlib.sha256(key.encode()).hexdigest()
+    if s.get('admitted')!=tag:
+        st.title('Digital fatigue study')
+        st.caption(' · '.join(filter(None,[c.get('researcher_name',''),c.get('institution','')])))
+        st.write('Use a simulated social feed for five active minutes. Participation is voluntary.')
+        with st.expander('Study notice'):
+            st.write(text)
     if not c.get('enrollment_open',False):
         st.info('Participant access is paused.')
         st.stop()
-    tag=hashlib.sha256(key.encode()).hexdigest()
     if s.get('admitted')!=tag:
         with st.form('invite_form',clear_on_submit=True):
             entry=st.text_input('Study invite code',type='password',max_chars=150)
@@ -64,7 +67,7 @@ def invite():
                     st.rerun()
                 st.error('Check the invite code.')
         st.stop()
-    if st.button('Leave study and clear this screen'):
+    if st.sidebar.button('Leave study',help='Clear this screen and discard unsaved activity.'):
         for k in list(s.keys()):
             if k in ('admitted','new_code','saved_code','active_code','session_nick','session_token','rating_pending','pending_save','save_notice'): del s[k]
         st.rerun()

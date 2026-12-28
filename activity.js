@@ -83,18 +83,15 @@ export default function(component) {
  $('#prompt').onclick=()=>{touch();$('#question').textContent=['What made you smile today?','What helps you focus?','What would you like to learn next?'][i++%3];promptAt=clock();promptStart=active;$('#prompt').disabled=true;reply.disabled=false;reply.focus()};
  $('#respond').onclick=()=>{if(promptAt===null||!reply.value.trim())return;
  touch();record(3,(active-promptStart)/1000,promptStart);replies.push((clock()-promptAt)/1000);record(6);actions++;promptAt=null;reply.value='';reply.disabled=true;
- $('#question').textContent='Reply recorded locally. Request another prompt anytime.';$('#prompt').disabled=false;current=compose;draw()};
+ $('#question').textContent='Reply sent.';$('#prompt').disabled=false;current=compose;draw()};
  function draw(){
  account();
- $('#status').textContent=Math.floor(active/1000)+' active seconds · '+posts+' posts · '+actions+' interactions · '+emojis+' emojis';
+ const left=Math.max(0,Math.ceil((300000-active)/1000));
+ const timerText=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
+ $('#status').textContent=!left?'Five minutes complete · Finish and save when ready':
+   (clock()-last>=60000?'Paused · Use the feed to resume':'Active time remaining · '+timerText);
  const values=[mean(typing),moving?1000*dist/moving:null,mean(posting),mean(replies),active>=300000?emojis*3600000/active:null,active/60000,active>=300000?actions*3600000/active:null];
- const count=values.filter(v=>v!==null).length;
  $('#progress').value=Math.min(active/1000,300);
- $('#coverage').textContent=count+'/7 available · '+(active<300000?Math.ceil((300000-active)/1000)+' active seconds until hourly rates are available':'Five-minute target reached');
- $('#stats').replaceChildren();
- ['Key gap · ms','Scroll · px/s','Post gap · min','Reply · sec','Emoji / h','Active · min','Actions / h'].forEach((label,i)=>{
-  let cell=document.createElement('div');cell.textContent=(values[i]===null?"○ ":"✓ ")+label;let n=document.createElement('strong');n.textContent=values[i]===null?'—':values[i].toFixed(2);cell.append(n);$('#stats').append(cell)
- });
  return values
  }
  let timer=setInterval(draw,1000);draw();
@@ -107,7 +104,7 @@ export default function(component) {
  }
  $('#finish').onclick=()=>{
  draw();
- if(active<300000 && !window.confirm('Finish early? This short session will be flagged and hourly rates left blank.'))return;
+ if(active<300000 && !window.confirm('Save early? Sessions under five active minutes cannot receive an estimate.'))return;
  stop(true)
  };
  $('#cancel').onclick=()=>{if(window.confirm('Discard all activity from this session?'))stop(false)};
