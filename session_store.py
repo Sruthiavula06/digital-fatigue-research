@@ -20,6 +20,8 @@ def connect():
     """)
     if 'event_counts' not in [x[1] for x in c.execute('PRAGMA table_info(sessions)')]:
         c.execute('ALTER TABLE sessions ADD COLUMN event_counts TEXT')
+    if 'window_metrics' not in [x[1] for x in c.execute('PRAGMA table_info(sessions)')]:
+        c.execute('ALTER TABLE sessions ADD COLUMN window_metrics TEXT')
     return c
 def profile(code,event=None,delete=False):
     uid=identifier(code)
@@ -32,7 +34,7 @@ def profile(code,event=None,delete=False):
             sid,stamp,values,rating,nick,*extra=event
             if rating is not None and rating not in LEVELS: raise ValueError('Invalid label')
             if len(values)!=7: raise ValueError('Expected seven measurements')
-            if c.execute('INSERT OR IGNORE INTO sessions (id,uid,stamp,metrics,event_counts) VALUES (?,?,?,?,?)',(sid,uid,stamp,json.dumps(values,allow_nan=False),json.dumps(extra[0]) if extra else None)).rowcount:
+            if c.execute('INSERT OR IGNORE INTO sessions (id,uid,stamp,metrics,event_counts,window_metrics) VALUES (?,?,?,?,?,?)',(sid,uid,stamp,json.dumps(values,allow_nan=False),json.dumps(extra[0]) if extra else None,json.dumps(extra[1],allow_nan=False) if len(extra)>1 and extra[1] is not None else None)).rowcount:
                 if rating:
                     c.execute('INSERT INTO labels VALUES (?,?,?)',(sid,rating,datetime.now().astimezone().isoformat(timespec='seconds')))
                 if nick:

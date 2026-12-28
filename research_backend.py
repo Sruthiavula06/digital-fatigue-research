@@ -78,9 +78,9 @@ def profile(code,event=None,delete=False):
         with db() as conn:
             if delete:conn.execute('DELETE FROM dora.sessions WHERE uid=%s',(uid,))
             if event:
-                sid,stamp,values,rating,_,counts=event
-                conn.execute('INSERT INTO dora.sessions (id,uid,stamp,metrics,rating,consent_version,event_counts) VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s::jsonb) ON CONFLICT (id) DO NOTHING',
-                             (sid,uid,stamp,json.dumps(values,allow_nan=False),rating,config()['consent_version'],json.dumps(counts)))
+                sid,stamp,values,rating,_,counts,windows=event
+                conn.execute('INSERT INTO dora.sessions (id,uid,stamp,metrics,rating,consent_version,event_counts,window_metrics) VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s::jsonb,%s::jsonb) ON CONFLICT (id) DO NOTHING',
+                             (sid,uid,stamp,json.dumps(values,allow_nan=False),rating,config()['consent_version'],json.dumps(counts),json.dumps(windows,allow_nan=False) if windows else None))
             rows=conn.execute("SELECT stamp,metrics,rating FROM dora.sessions WHERE uid=%s ORDER BY stamp,id",(uid,)).fetchall()
         return '',[(t.isoformat(timespec='seconds'),v,r) for t,v,r in rows]
     except Exception:
@@ -115,33 +115,52 @@ def records():
     if not allowed():raise PermissionError()
     if CLOUD:
         with db() as c:
-            rows=c.execute('SELECT uid,stamp,metrics,rating,event_counts FROM dora.sessions ORDER BY stamp,id').fetchall()
+            rows=c.execute('SELECT uid,stamp,metrics,rating,event_counts,window_metrics FROM dora.sessions ORDER BY stamp,id').fetchall()
     else:
         from session_store import connect
         with closing(connect()) as c:
-            rows=[(u,t,json.loads(v),r,a) for u,t,v,r,a in c.execute('SELECT uid,stamp,metrics,rating,event_counts FROM sessions LEFT JOIN labels ON session=id ORDER BY stamp,sessions.rowid')]
-    return pd.DataFrame([['P-'+u[:16],str(t),*v,r,*unpack_counts(a)] for u,t,v,r,a in rows],
-        columns=['participant_id','session_end',*FIELDS,'self_reported_fatigue',*COUNTS])
+            rows=[(u,t,json.loads(v),r,a,json.loads(w) if w else None) for u,t,v,r,a,w in c.execute('SELECT uid,stamp,metrics,rating,event_counts,window_metrics FROM sessions LEFT JOIN labels ON session=id ORDER BY stamp,sessions.rowid')]
+    return pd.DataFrame([['P-'+u[:16],str(t),*v,r,*unpack_counts(a),*(w[0]+w[1] if w else [None]*14)] for u,t,v,r,a,w in rows],
+        columns=['participant_id','session_end',*FIELDS,'self_reported_fatigue',*COUNTS,*EARLY,*LATE])
 
 SIGNALS=['Typing gap (ms)','Scrolling speed (px/s)','Posting interval (min)','Reply latency (s)','Emojis per hour','Active time (min)','Interactions per hour']
 DIRECTIONS=[1,-1,1,1,-1,1,-1]
 
+EARLY=['first150_'+f for f in FIELDS]
+LATE=['last150_'+f for f in FIELDS]
+
 def estimates(df):
-    # records() returns chronological rows. Shift excludes the selected session.
     out=df.copy()
     values=df[FIELDS].astype(float)
     valid=values.notna().all(axis=1) & values.active_minutes.ge(5)
     out['eligible']=valid
-    out['prior_complete']=valid.groupby(df.participant_id).cumsum().astype(int)-valid.astype(int)
+    ids=df.participant_id
+    prior=valid.groupby(ids).cumsum().astype(int)-valid.astype(int)
+    out['prior_complete']=prior
     base=values.where(valid,axis=0)
     if len(df):
-        base=base.groupby(df.participant_id).transform(lambda x:x.shift().expanding(min_periods=3).median())
-    # A zero median has no percentage change. A decrease from zero is impossible.
+        base=base.groupby(ids).transform(lambda x:x.shift().expanding(min_periods=1).median())
+    cold=prior.eq(0)
+    out['method']='Personalized'
+    out.loc[prior.between(1,2),'method']='Adaptive'
+    out.loc[cold,'method']='Within session'
+    for f,a,b in zip(FIELDS,EARLY,LATE):
+        base.loc[cold,f]=df.loc[cold,a].astype(float)
+        values.loc[cold,f]=df.loc[cold,b].astype(float)
     delta=(values-base).div(base.where(base.gt(0)))*100
+    delta.loc[cold,'active_minutes']=float('nan')
     flags=delta.mul(DIRECTIONS,axis=1).ge(25-1e-9)
-    ready=valid & base.notna().all(axis=1)
-    # A rise from zero has no defined relative threshold.
-    ready &= ~((base.eq(0) & values.gt(0)).loc[:,[f for f,d in zip(FIELDS,DIRECTIONS) if d>0]].any(axis=1))
+    n=delta.notna().sum(axis=1)
+    timed=delta[FIELDS[:4]].notna().sum(axis=1)
+    out['comparable']=n
+    out['status']='Estimated'
+    out.loc[cold & ((n<4)|(timed<2)),'status']='Need four paired signals including two timing or scrolling measures with positive initial values.'
+    out.loc[cold & df[EARLY+LATE].isna().all(axis=1),'status']='No window summaries saved. Earlier sessions cannot be split retrospectively.'
+    out.loc[~cold & ~valid,'status']='All seven whole-session measurements are needed for a historical comparison.'
+    rising=[f for f,d in zip(FIELDS,DIRECTIONS) if d>0]
+    out.loc[~cold & valid & (base[rising].eq(0)&values[rising].gt(0)).any(axis=1),'status']='Percentage increase from zero is undefined.'
+    out.loc[~df.five_min_target,'status']='At least five active minutes are needed.'
+    ready=out.status.eq('Estimated')
     hits=flags.sum(axis=1)
     out['flag_count']=hits.where(ready).astype('Int64')
     out['experimental_level']=pd.Series(None,index=df.index,dtype=object)
@@ -161,20 +180,25 @@ def participant_view(df,base,delta,flags):
         format_func=lambda j:f'{df.at[j,"session_end"]} · session {person.index.get_loc(j)+1}',key='session_'+pid+'_'+str(len(person)))
     row=df.loc[i]
     st.caption(f'{pid} · {row.session_end} · {row.signals_available}/7 measurements · {row.prior_complete} earlier qualifying sessions')
+    cold=row.method=='Within session'
+    st.write('Method · '+row.method)
+    if cold:
+        st.caption('First and last 150 active seconds. Duration is a quality check. Middle time in longer sessions is excluded. An initial zero cannot support percentage change.')
+    elif row.method=='Adaptive':
+        st.caption('Preliminary comparison with the median of one or two earlier complete sessions.')
     if pd.notna(row.experimental_level):
         st.metric('Estimated digital fatigue',row.experimental_level)
-        st.write(f'{row.flag_count} of 7 signals crossed the 25% threshold.')
+        st.write(f'{row.flag_count} flags · {row.comparable} percentage changes available')
         for name,hit,change in zip(SIGNALS,flags.loc[i],delta.loc[i]):
-            if hit:st.write(f'• {name} changed by {change:+.1f}% from the earlier median.')
+            if hit:st.write(f'• {name} changed by {change:+.1f}%')
     else:
-        st.info('Estimate unavailable for this session.')
-        if not row.five_min_target:st.write('Requires five active minutes.')
-        missing=[n for n,f in zip(SIGNALS,FIELDS) if pd.isna(row[f])]
-        if missing:st.write('Missing measurements — '+', '.join(missing))
-        if row.prior_complete<3:st.write(f'Baseline progress · {row.prior_complete}/3 earlier complete sessions of five active minutes or more.')
-        elif row.eligible:st.write('An increase from a zero median has no defined percentage change.')
-    st.dataframe(pd.DataFrame({'Signal':SIGNALS,'Selected session':row[FIELDS].to_numpy(dtype=float),'Earlier median':base.loc[i].values,'Change (%)':delta.loc[i].round(1).values}),hide_index=True)
-    st.caption('Experimental rule only. Longer typing gaps, posting intervals, replies and sessions or lower scrolling speed, emoji use and interaction frequency count as flags at 25% change. Low 0–1 · Medium 2–3 · High 4–7. A zero median has no percentage change. These differences do not establish fatigue or its causes.')
+        st.info('Insufficient data. '+row.status)
+    table=pd.DataFrame({'Signal':SIGNALS,
+        ('First 150 s' if cold else 'Earlier median'):base.loc[i].values,
+        ('Last 150 s' if cold else 'Selected session'):row[LATE if cold else FIELDS].to_numpy(dtype=float),
+        'Change (%)':delta.loc[i].round(1).values})
+    st.dataframe(table,hide_index=True)
+    st.caption('Experimental rule. Longer typing gaps, posting intervals, replies and sessions or lower scrolling speed, emoji use and interaction frequency count as flags at 25% change. Low 0–1 · Medium 2–3 · High 4 or more. Within-session changes cannot establish fatigue at the start. The methods have different numbers of available signals.')
     labels=person.experimental_level.dropna()
     st.write(f'History · {len(labels)} estimated sessions out of {len(person)} saved')
     if len(labels):
@@ -223,7 +247,7 @@ def admin():
         elif 'certificate' in msg or 'sslrootcert' in msg: reason='TLS certificate verification failed'
         elif 'translate host' in msg or 'resolve host' in msg or 'name resolution' in msg: reason='Pooler hostname lookup failed'
         elif 'timeout' in msg or 'timed out' in msg: reason='Database connection timed out'
-        elif state=='42703': reason='Missing database column. Run Phase_9E.sql in Supabase'
+        elif state=='42703': reason='Missing database column. Run Phase_9G.sql in Supabase'
         elif state=='42501': reason='Database permissions denied'
         elif state in ('42P01','3F000'): reason='Study table or schema missing'
         elif 'too many' in msg or 'maxclients' in msg: reason='Database connection limit reached'

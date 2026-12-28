@@ -48,10 +48,10 @@ def render():
     if not CLOUD:st.title('Digital fatigue study')
     st.caption('Practice feed • This page only • '+('Central study database' if CLOUD else 'Local session summaries'))
     if s.get('pending_save'):
-        stamp,values,counts=s.pending_save
+        stamp,values,counts,*parts=s.pending_save
         st.info('Saving activity. If saving fails, keep this tab open and retry.')
         st.button('Retry save',key='retry_'+s.session_token)
-        profile(s.active_code,(s.session_token,stamp,values,None,s.session_nick,counts))
+        profile(s.active_code,(s.session_token,stamp,values,None,s.session_nick,counts,parts[0] if parts else None))
         s.pending_save=None
         s.active_code=''
         s.saved_code=''
@@ -76,7 +76,15 @@ def render():
                     return
                 for j,n in [(4,counts[4]),(6,counts[3]+counts[5]+counts[6])]:
                     values[j]=60*n/values[5] if values[5]>=5 else None
-                s.pending_save=(datetime.now().astimezone().isoformat(timespec='seconds'),values,counts)
+                windows=msg.get('windows') if values[5]>=5 else None
+                if windows is not None and not (
+                    isinstance(windows,list) and len(windows)==2 and all(
+                    isinstance(w,list) and len(w)==7 and w[5]==2.5 and all(
+                    x is None or (type(x) in (int,float) and math.isfinite(x) and 0<=x<=1e12)
+                    for x in w) for w in windows)):
+                    st.error('Invalid window measurements.')
+                    return
+                s.pending_save=(datetime.now().astimezone().isoformat(timespec='seconds'),values,counts,windows)
                 st.rerun()
             else: s.saved_code=''
             s.active_code=''
@@ -86,7 +94,7 @@ def render():
             st.rerun()
         return
     if s.get('save_notice'):st.success(s.pop('save_notice'))
-    st.write('Allow about five active minutes. Only this simulated feed is measured. No text is saved. Finish and save submits your activity. The researcher can use all seven measurements to estimate fatigue.')
+    st.write('Allow about five active minutes. Only this simulated feed is measured. No text is saved. Finish and save submits your activity. Researchers can compare the beginning and end of your activity to estimate fatigue.')
     st.write('Use the same private participant code each visit. No account or browser extension needed.')
     if st.button('Generate a new participant code'):
         s.saved_code=''
@@ -97,7 +105,7 @@ def render():
     with st.form('begin',clear_on_submit=True):
         code=st.text_input('Private participant code' if CLOUD else 'Participant code (at least 6 characters)',type='password',max_chars=80).strip()
         nick='' if CLOUD else st.text_input('Optional nickname for a new participant',max_chars=32,help='Use a pseudonym. Returning participants only need their code.')
-        consent=st.checkbox('I consent to collection of seven activity summaries and counts of typing and scroll pairs, posts, replies, emojis, likes and comments, timestamps, a pseudonymous ID in the central research database for experimental fatigue estimation and pooled export. I can discard the session.' if CLOUD else 'I agree to measure activity inside this practice feed and save the seven summary values and event counts, time and optional nickname locally for experimental fatigue estimation and pooled export (nickname excluded from export).')
+        consent=st.checkbox('I consent to collection of whole-session summaries, first and last 150 active second summaries and counts of typing and scroll pairs, posts, replies, emojis, likes and comments, timestamps, a pseudonymous ID in the central research database for experimental fatigue estimation and pooled export. I can discard the session.' if CLOUD else 'I agree to measure activity inside this practice feed and save the whole-session and two 150-second window summaries and event counts, time and optional nickname locally for experimental fatigue estimation and pooled export (nickname excluded from export).')
         start=st.form_submit_button('Start session',type='primary')
         show=st.form_submit_button('View saved sessions')
     if start or show:
@@ -115,7 +123,7 @@ def render():
     with st.expander('Measurement and privacy'):
         st.write('Only activity inside the practice feed is measured. Message text is not saved. Anyone with your private code can view or delete your study history. Save the code securely. Deletion cannot recall prior exports.' if CLOUD else 'Only this simulated feed is measured. Drafts and posts remain in the browser and disappear on exit. No message content or individual key records are saved. The local database stores a hashed code, optional nickname, time and summaries. Anyone with your code can view this history. Use an unrelated private code. This is a single-laptop demo.')
         st.write('Typing uses successive text input events under two seconds apart. Scroll speed uses consecutive feed scroll events under 250 ms apart. Post gap needs two original posts. Reply time runs from the simulated prompt until submission. Emoji counts include inserted symbols even if later deleted. Actions include likes, comments and replies. Time pauses in hidden tabs and after 60 seconds idle. New sessions under five active minutes omit hourly rates and are excluded from experimental comparisons.')
-        st.write('Researchers compare complete sessions of at least five active minutes with at least three earlier complete sessions. The estimate is experimental.')
+        st.write('Researchers compare the first and last 150 active seconds when there is no complete prior session. Later comparisons use earlier complete sessions. Separate summaries are saved for both windows. Estimates are experimental.')
     if not s.get('saved_code'):return
     token=s.saved_code
     nickname,history=profile(token)
